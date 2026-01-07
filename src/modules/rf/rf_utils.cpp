@@ -141,13 +141,14 @@ bool initRfModule(String mode, float frequency) {
         }
         // else
         // ELECHOUSE_cc1101.setRxBW(812.50);  // reset to default
-        ELECHOUSE_cc1101.setRxBW(256);      // narrow band for better accuracy
+        ELECHOUSE_cc1101.setRxBW(101.6);    // narrow band for better accuracy
         ELECHOUSE_cc1101.setClb(1, 13, 15); // Calibration Offset
         ELECHOUSE_cc1101.setClb(2, 16, 19); // Calibration Offset
         // set modulation mode. 0 = 2-FSK, 1 = GFSK, 2 = ASK/OOK, 3 = 4-FSK, 4 = MSK.
-        ELECHOUSE_cc1101.setModulation(2);
+        ELECHOUSE_cc1101.setModulation(bruceConfigPins.rfModulation);
         // Set the Data Rate in kBaud. Value from 0.02 to 1621.83. Default is 99.97 kBaud!
-        ELECHOUSE_cc1101.setDRate(50);
+        ELECHOUSE_cc1101.setDRate(2.84);
+        ELECHOUSE_cc1101.setDeviation(20.0);
         // Format of RX and TX data.
         //   0 = Normal mode, use FIFOs for RX and TX.
         //   1 = Synchronous serial mode, Data in on GDO0 and data out on either of the GDOx pins.
@@ -379,6 +380,24 @@ bool setMHZMenu() {
         return true;
     }
     return false;
+}
+
+bool setModulationMenu() {
+    if (bruceConfigPins.rfModule != CC1101_SPI_MODULE) return false;
+    options = {};
+    int ind = bruceConfigPins.rfModulation;
+    const char *mods[] = {"2-FSK", "GFSK", "ASK/OOK", "4-FSK", "MSK"};
+    for (int i = 0; i < 5; i++) {
+        options.push_back({mods[i], [i]() {
+                               bruceConfigPins.setRfModulation(i);
+                               if (cc1101_spi_ready)
+                                   ELECHOUSE_cc1101.setModulation(bruceConfigPins.rfModulation);
+                           }});
+    }
+    loopOptions(options, ind);
+    options.clear();
+    ELECHOUSE_cc1101.SetRx(); // re-enter RX mode with new modulation
+    return true;
 }
 
 void rf_range_selection(float currentFrequency) {

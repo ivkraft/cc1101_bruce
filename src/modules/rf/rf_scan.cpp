@@ -3,8 +3,10 @@
 #include "core/sd_functions.h"
 #include "core/type_convertion.h"
 #include "rf_send.h"
+#include <Arduino.h>
 #include <globals.h>
 #include <sstream>
+#include <vector>
 
 RFScan::RFScan() { setup(); }
 
@@ -149,6 +151,15 @@ void RFScan::read_raw() {
     // Add RAW data (& decoded data if any) to the RCCode
     vTaskDelay(400 / portTICK_PERIOD_MS); // wait for all the signal to be read
     found_freq = frequency;
+    // If using CC1101, ignore very weak signals
+    if (bruceConfigPins.rfModule == CC1101_SPI_MODULE) {
+        int current_rssi = ELECHOUSE_cc1101.getRssi();
+        if (current_rssi < -85) {
+            rcswitch.resetAvailable();
+            Serial.println("Ignored weak signal with RSSI: " + String(current_rssi));
+            return; // do nothing for weak signals
+        }
+    }
     unsigned int *raw = rcswitch.getRAWReceivedRawdata();
     uint64_t decoded = rcswitch.getReceivedValue();
     int transitions = 0;
@@ -178,8 +189,10 @@ void RFScan::read_raw() {
             durations.push_back(index); // Store indexes for CRC calculation
         }
     }
+    decode_fsk_pwm_like((const int *)raw, transitions);
 
     received.data = _data;
+    Serial.println("Raw data :" + received.data);
     received.filepath = "signal_" + String(signals);
     received.frequency = long(frequency * 1000000);
 
@@ -281,7 +294,7 @@ void RFScan::select_menu_option() {
             autoSave = true;
             return select_menu_option();
         });
-
+    options.emplace_back("Modulation", [this]() { setModulationMenu(); });
     options.emplace_back("Close Menu", [this]() { set_option(CLOSE_MENU); });
     options.emplace_back("Main Menu", [this]() { set_option(MAIN_MENU); });
 
@@ -396,7 +409,11 @@ void display_info(RfCodes received, int signals, bool ReadRAW, bool codesOnly, b
 
     if (autoSave) padprintln("Auto save: Enabled");
 
-    if (bruceConfigPins.rfFxdFreq) padprintln("Scanning: " + String(bruceConfigPins.rfFreq) + " MHz");
+    if (bruceConfigPins.rfFxdFreq)
+        padprintln(
+            "Scanning: " + String(bruceConfigPins.rfFreq) +
+            " MHz Modulation: " + String(bruceConfigPins.rfModulation)
+        );
     else padprintln("Scanning: " + String(subghz_frequency_ranges[bruceConfigPins.rfScanRange]));
 
     padprintln("Total signals found: " + String(signals));
@@ -438,8 +455,37 @@ void display_signal_data(RfCodes received) {
         padprintln("Record length: " + String(transitions) + " transitions");
     }
 
-    if (received.protocol == "RAW") padprintln("CRC: " + String(hexString));
-    else padprintln("Key: " + String(hexString));
+    if (received.protocol == "RAW") {
+        // Convert durations string into bits and hex
+        std::istringstream ss(received.data.c_str());
+        int v;
+        std::vector<int> absd;
+        while (ss >> v) absd.push_back(abs(v));
+
+        std::string bits;
+        for (size_t i = 0; i + 1 < absd.size(); i += 2) {
+            int a = absd[i];
+            int b = absd[i + 1];
+            if (a == 0 || b == 0) break;
+            // classifying: if first duration < second -> 0, else 1
+            bits.push_back((a < b) ? '0' : '1');
+        }
+
+        // convert bits to hex bytes
+        std::string hexOut;
+        for (size_t i = 0; i < bits.size(); i += 8) {
+            uint8_t byte = 0;
+            size_t chunk = std::min((size_t)8, bits.size() - i);
+            for (size_t j = 0; j < chunk; ++j) { byte = (byte << 1) | (bits[i + j] - '0'); }
+            if (chunk < 8) byte <<= (8 - chunk);
+            char buf[3];
+            sprintf(buf, "%02X", byte);
+            hexOut += buf;
+        }
+
+        if (!hexOut.empty()) padprintln("Hex: " + String(hexOut.c_str()));
+        else padprintln("CRC: " + String(hexString));
+    } else padprintln("Key: " + String(hexString));
 
     // if (bruceConfigPins.rfModule == CC1101_SPI_MODULE) {
     //     int rssi = ELECHOUSE_cc1101.getRssi();
@@ -459,6 +505,82 @@ void display_signal_data(RfCodes received) {
 
     // padprintln("Frequency: " + String(received.frequency) + " Hz");
     padprintln("");
+}
+
+static String bits_to_hex_msb(const std::vector<uint8_t> &bits) {
+    String out;
+    uint8_t byte = 0;
+    int n = 0;
+    for (uint8_t b : bits) {
+        byte = (uint8_t)((byte << 1) | (b & 1));
+        n++;
+        if (n == 8) {
+            char buf[3];
+            snprintf(buf, sizeof(buf), "%02x", byte);
+            out += buf;
+            byte = 0;
+            n = 0;
+        }
+    }
+    return out;
+}
+
+static String flush_frame_impl(std::vector<uint8_t> &bits) {
+    if (bits.size() < 16) { // слишком коротко — считаем мусором
+        bits.clear();
+        return;
+    }
+    String hx = bits_to_hex_msb(bits);
+    Serial.printf("FRAME bits=%u hex=%s\n", (unsigned)bits.size(), hx.c_str());
+    return hx.c_str();
+}
+
+// raw[]: массив длительностей между фронтами (может быть signed — берём abs())
+static String decode_fsk_pwm_like(const int *raw, int raw_len) {
+    const int gap_us = 1800; // конец кадра (у вас reset ~1760)
+    const int thr_us = 525;  // порог между 350 и 700
+
+    std::vector<uint8_t> bits;
+    bits.reserve(2048);
+    bits.clear();
+
+    Serial.printf("Decoding FSK/PWM-like signal, raw_len=%d\n", raw_len);
+
+    int i = 0;
+    while (i + 1 < raw_len) {
+        int d0 = abs(raw[i]);
+        if (d0 == 0) break;
+
+        if (d0 >= gap_us) { // gap -> закрыть кадр
+            return flush_frame_impl(bits);
+            i++;
+            continue;
+        }
+
+        int d1 = abs(raw[i + 1]);
+        if (d1 == 0) break;
+
+        if (d1 >= gap_us) { // gap во второй половине
+            return flush_frame_impl(bits);
+            i += 2;
+            continue;
+        }
+
+        // отсекаем явный мусор
+        if (d0 < 150 || d0 > 1200 || d1 < 150 || d1 > 1200) {
+            i += 2;
+            continue;
+        }
+
+        // бит по ширине HIGH (первое значение в паре)
+        uint8_t bit = (d0 < thr_us) ? 1 : 0;
+        bits.push_back(bit);
+
+        i += 2;
+    }
+
+    // на случай если кадр закончился по raw_len/0
+    return flush_frame_impl(bits);
 }
 
 bool RCSwitch_SaveSignal(float frequency, RfCodes codes, bool raw, char *key, bool autoSave) {

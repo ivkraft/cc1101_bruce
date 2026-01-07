@@ -82,6 +82,7 @@ void display_info(
     String title = ""
 );
 void display_signal_data(RfCodes received);
+static String decode_fsk_pwm_like(const int *raw, int raw_len);
 
 bool RCSwitch_SaveSignal(float frequency, RfCodes codes, bool raw, char *key, bool autoSave = false);
 

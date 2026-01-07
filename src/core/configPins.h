@@ -193,6 +193,8 @@ public:
     float rfFreq = 433.92;
     int rfFxdFreq = 1;
     int rfScanRange = 3;
+    // Modulation: 0 = 2-FSK, 1 = GFSK, 2 = ASK/OOK, 3 = 4-FSK, 4 = MSK
+    int rfModulation = 0;
 
     // iButton Pin
     int iButton = 0;
@@ -251,9 +253,11 @@ public:
     void setRfModule(RFModules value);
     void validateRfModuleValue();
     void setRfFreq(float value, int fxdFreq = 2);
+    void setRfModulation(int value);
     void setRfFxdFreq(float value);
     void setRfScanRange(int value, int fxdFreq = 0);
     void validateRfScanRangeValue();
+    void validateRfModulationValue();
 
     // iButton
     void setiButtonPin(int value);

@@ -88,6 +88,12 @@ void BruceConfigPins::fromJson(JsonObject obj) {
         count++;
         log_e("Fail");
     }
+    if (!root["rfModulation"].isNull()) {
+        rfModulation = root["rfModulation"].as<int>();
+    } else {
+        count++;
+        log_e("Fail");
+    }
 
     if (!root["rfidModule"].isNull()) {
         rfidModule = root["rfidModule"].as<int>();
@@ -208,6 +214,7 @@ void BruceConfigPins::toJson(JsonObject obj) const {
     root["rfFreq"] = rfFreq;
     root["rfFxdFreq"] = rfFxdFreq;
     root["rfScanRange"] = rfScanRange;
+    root["rfModulation"] = rfModulation;
     root["bleName"] = bleName;
     root["rfidModule"] = rfidModule;
     root["gpsBaudrate"] = gpsBaudrate;
@@ -463,6 +470,16 @@ void BruceConfigPins::setRfFreq(float value, int fxdFreq) {
     rfFreq = value;
     if (fxdFreq > 1) rfFxdFreq = fxdFreq;
     saveFile();
+}
+
+void BruceConfigPins::setRfModulation(int value) {
+    rfModulation = value;
+    validateRfModulationValue();
+    saveFile();
+}
+
+void BruceConfigPins::validateRfModulationValue() {
+    if (rfModulation < 0 || rfModulation > 4) rfModulation = 0;
 }
 
 void BruceConfigPins::setRfFxdFreq(float value) {
